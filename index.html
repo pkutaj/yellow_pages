@@ -118,18 +118,20 @@ const pretty = st => SELECTISH.test(st) && !HAS_FMT.test(st) ? st + '\nFORMAT Pr
 // ---------- Fiddle backend: any ClickHouse version, stateless -> replay setup cells ----------
 const SETUP = /^\s*(--[^\n]*\n\s*)*(create|insert|alter|drop|set|optimize|truncate|use|rename|system|delete|update|exchange|attach|detach)\b/i;
 async function runFiddle(cell, ver, out, info) {
-  const cells = [...document.querySelectorAll('.cell')], idx = cells.indexOf(cell);
+  let cells = [...document.querySelectorAll('.cell')]; if (FM.replay === 'section') cells = cells.filter(c => c.dataset.sec === cell.dataset.sec);
+  const idx = cells.indexOf(cell);
   const pre = cells.slice(0, idx).flatMap(c => split(c.querySelector('textarea').value)).filter(s => SETUP.test(s));
   const query = [...pre, ...split(cell.querySelector('textarea').value).map(pretty)].map(s => s + ';').join('\n');
   try {
     const r = await (await fetch('https://fiddle.clickhouse.com/api/runs', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ query, version: ver }) })).json();
-    if (r.result) { out.innerHTML = `<pre class="fo">${esc(r.result.output || 'OK')}</pre><div class="msg hint"><a href="https://fiddle.clickhouse.com/${r.result.query_run_id}" target="_blank">fiddle ${esc(ver)} · ${r.result.query_run_id}</a> (replayed ${pre.length} setup stmts)</div>`; info.textContent = r.result.time_elapsed; }
+    if (r.result) { out.innerHTML = `<pre class="fo${/Code: \d+\. DB::Exception/.test(r.result.output) ? ' err' : ''}">${esc(r.result.output || 'OK')}</pre><div class="msg hint"><a href="https://fiddle.clickhouse.com/${r.result.query_run_id}" target="_blank">fiddle ${esc(ver)} · ${r.result.query_run_id}</a> (replayed ${pre.length} setup stmts)</div>`; info.textContent = r.result.time_elapsed; }
     else out.innerHTML = `<div class="msg err">${esc(JSON.stringify(r))}</div>`;
   } catch (e) { out.innerHTML = `<div class="msg err">${esc(e.message)}</div>`; }
 }
 fetch('https://fiddle.clickhouse.com/api/tags').then(r => r.json()).then(j => {
   const all = j.result.tags.filter(t => !t.endsWith('-alpine')), mm = [...new Set(all.map(t => (t.match(/^\d+\.\d+/) || [])[0]).filter(Boolean))];
-  for (const t of [...all.filter(t => /^[a-z]/.test(t)), ...mm]) $('#ver').add(new Option('fiddle: ' + t, t));
+  const have = new Set([...$('#ver').options].map(o => o.value));
+  for (const t of [...all.filter(t => /^[a-z]/.test(t)), ...mm]) if (!have.has(t)) $('#ver').add(new Option('fiddle: ' + t, t));
 }).catch(() => {});
 
 // ---------- run a cell ----------
@@ -210,8 +212,13 @@ function mountPlayer(md) {
 }
 document.addEventListener('click', e => { const a = e.target.closest('#nb a'); const m = a && ytId && a.href.match(/youtu\.be\/([\w-]{11})\?t=(\d+)/);
   if (m && m[1] === ytId) { e.preventDefault(); seek(+m[2]); $('#player').scrollIntoView({ block: 'nearest' }); } });
+let FM = {};
+function frontMatter(md) { const m = md.match(/^---\n([\s\S]*?)\n---\n/), fm = {}; if (m) for (const l of m[1].split('\n')) { const i = l.indexOf(':'); if (i > 0) fm[l.slice(0, i).trim()] = l.slice(i + 1).trim(); } return fm; }
+function setEngine(v) { const sel = $('#ver'); if (v && ![...sel.options].some(o => o.value === v)) sel.add(new Option('fiddle: ' + v, v)); sel.value = v || ''; }
 function mount(md) {
+  FM = frontMatter(md); setEngine(FM.engine);
   mountPlayer(md); $('#nb').innerHTML = render(md); $('#tb').hidden = false;
+  let sec = 0; for (const el of $('#nb').children) { if (el.tagName === 'H2') sec++; if (el.classList.contains('cell')) el.dataset.sec = sec; }
   document.querySelectorAll('.cell').forEach(c => {
     const ta = c.querySelector('textarea'), hl = c.querySelector('.hl'), paint = () => hl.innerHTML = highlight(ta.value);
     paint(); ta.addEventListener('input', paint);
