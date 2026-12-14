@@ -43,6 +43,23 @@ th{position:sticky;top:0;background:#262626}th small{color:var(--mut);font-weigh
 #player.pin iframe{max-height:40vh;margin:0 auto;width:auto;height:40vh}
 #player.min iframe{display:none}#player button{font-size:12px;margin-bottom:4px}
 pre.fo{margin:0;padding:8px 12px;font:12.5px/1.4 ui-monospace,Menlo,monospace;overflow:auto;white-space:pre}
+#toc{width:270px;flex:none;position:sticky;top:0;height:100vh;overflow:auto;padding:24px 16px 40px 0;font-size:13px}
+#toc:empty{display:none}
+#toc .th{display:flex;align-items:center;gap:8px;color:var(--mut);font-size:11px;letter-spacing:.08em;text-transform:uppercase;margin:0 0 6px 14px}
+#toc .bar{flex:1;height:3px;background:var(--bd);border-radius:2px;overflow:hidden}#toc .bar i{display:block;height:100%;width:0;background:var(--y);transition:width .15s}
+#toc input{width:calc(100% - 14px);margin:0 0 8px 14px;background:var(--card);color:var(--fg);border:1px solid var(--bd);border-radius:5px;padding:3px 8px;font:inherit;outline:0}
+#toc input:focus{border-color:var(--y)}
+#toc ol{list-style:none;margin:0;padding:0;border-left:1px solid var(--bd)}
+#toc li{display:flex;align-items:center;gap:6px;margin-left:-1px;border-left:2px solid transparent;padding:3px 4px 3px 12px;line-height:1.35;border-radius:0 4px 4px 0}
+#toc li:hover{background:var(--card)}#toc li.on{border-left-color:var(--y)}#toc li.on a{color:var(--y)}
+#toc li a{flex:1;color:var(--fg);text-decoration:none;opacity:.8;min-width:0}#toc li.on a,#toc li:hover a{opacity:1}
+#toc li small{color:var(--mut);font:11px ui-monospace,Menlo,monospace}
+#toc .dot{width:7px;height:7px;border-radius:50%;flex:none;background:var(--bd)}
+#toc .dot.none{visibility:hidden}#toc .dot.ok{background:var(--ok)}#toc .dot.err{background:var(--err)}#toc .dot.part{background:linear-gradient(90deg,var(--ok) 50%,var(--bd) 50%)}#toc .dot.busy{background:var(--y);animation:pulse .8s infinite alternate}
+@keyframes pulse{to{opacity:.3}}
+#toc li button{visibility:hidden;padding:0 5px;font-size:10px;line-height:16px}#toc li:hover button{visibility:visible}
+h2{scroll-margin-top:12px}
+@media(max-width:1250px){#toc{display:none}}
 @media(max-width:700px){body{display:block}nav{width:auto;height:auto;position:static}main{padding:16px}}
 </style></head><body>
 <nav><h1>Yellow Pages</h1><div id="list"></div><div id="status">engine: not loaded</div></nav>
@@ -50,6 +67,7 @@ pre.fo{margin:0;padding:8px 12px;font:12.5px/1.4 ui-monospace,Menlo,monospace;ov
 <label class="hint">engine <select id="ver"><option value="">wasm (in-browser, bundled)</option></select></label>
 <button class="run" id="runall">▶ Run all</button><button id="reset">↺ Reset engine state</button></div>
 <div id="player" hidden></div><div id="nb"><p class="hint">Pick a notebook.</p></div></main>
+<aside id="toc"></aside>
 <script type="module">
 import { AsyncChdb, selectBundle } from './dist/index.js';
 const $ = s => document.querySelector(s), esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
@@ -229,6 +247,46 @@ function mount(md) {
     ta.addEventListener('keydown', e => { if (e.altKey && e.shiftKey && e.code === 'KeyF') { e.preventDefault(); formatCell(c); } });
   });
 }
+// ---------- table of contents: scroll-spy, per-section run status, run-section, filter ----------
+let tocSecs = [];
+function buildToc() {
+  const toc = $('#toc'), hs = [...document.querySelectorAll('#nb h2')];
+  if (hs.length < 2) { toc.innerHTML = ''; tocSecs = []; return; }
+  tocSecs = hs.map((h, i) => { h.id = 's' + (i + 1);
+    const ts = h.nextElementSibling?.querySelector?.('a[href*="youtu.be"]') || h.querySelector('a[href*="youtu.be"]');
+    return { h, n: i + 1, title: h.textContent.replace(/\s*\d+:\d+\s*$/, ''), ts: ts && /^\d+:\d+/.test(ts.textContent) ? ts.textContent : '', cells: [...document.querySelectorAll(`.cell[data-sec="${i + 1}"]`)] }; });
+  toc.innerHTML = `<div class="th">on this page<span class="bar"><i></i></span><span id="tocn"></span></div><input id="tocq" placeholder="filter sections…" spellcheck="false"><ol>` +
+    tocSecs.map(x => `<li data-n="${x.n}"><span class="dot ${x.cells.length ? '' : 'none'}"></span><a href="#${x.h.id}" title="${esc(x.title)}">${esc(x.title)}</a>${x.ts ? `<small>${x.ts}</small>` : ''}${x.cells.length ? `<button title="run this section (${x.cells.length} cells)">▶</button>` : ''}</li>`).join('') + '</ol>';
+  tocSecs.forEach(x => x.li = toc.querySelector(`li[data-n="${x.n}"]`));
+  $('#tocq').oninput = e => { const q = e.target.value.toLowerCase(); tocSecs.forEach(x => x.li.hidden = !!q && !x.title.toLowerCase().includes(q)); };
+  spy(); dots();
+}
+function spy() {
+  if (!tocSecs.length) return;
+  let cur = tocSecs[0]; for (const x of tocSecs) if (x.h.getBoundingClientRect().top <= 120) cur = x;
+  if (innerHeight + scrollY >= document.documentElement.scrollHeight - 4) cur = tocSecs.at(-1);
+  tocSecs.forEach(x => x.li.classList.toggle('on', x === cur));
+  const max = document.documentElement.scrollHeight - innerHeight;
+  $('#toc .bar i').style.width = (max > 0 ? Math.min(100, 100 * scrollY / max) : 0) + '%';
+  const r = cur.li.getBoundingClientRect(), t = $('#toc').getBoundingClientRect();
+  if (r.top < t.top + 60 || r.bottom > t.bottom - 20) $('#toc').scrollTop += r.top - t.top - t.height / 2;
+}
+function dots() {
+  let done = 0, all = 0;
+  for (const x of tocSecs) { if (!x.cells.length) continue;
+    const st = x.cells.map(c => { const o = c.querySelector('.out'); return o.querySelector('.err') ? 'err' : /^running/.test(o.textContent) ? 'busy' : o.childElementCount ? 'ok' : ''; });
+    all += st.length; done += st.filter(v => v === 'ok').length;
+    x.li.querySelector('.dot').className = 'dot ' + (st.includes('busy') ? 'busy' : st.includes('err') ? 'err' : st.every(v => v === 'ok') ? 'ok' : st.includes('ok') ? 'part' : ''); }
+  if ($('#tocn')) $('#tocn').textContent = all ? `${done}/${all} ran` : '';
+}
+addEventListener('scroll', spy, { passive: true }); addEventListener('resize', spy);
+let dotT; new MutationObserver(() => { clearTimeout(dotT); dotT = setTimeout(dots, 60); }).observe($('#nb'), { childList: true, subtree: true });
+$('#toc').addEventListener('click', async e => {
+  const li = e.target.closest('li'); if (!li) return; const x = tocSecs[li.dataset.n - 1]; e.preventDefault();
+  x.h.scrollIntoView({ behavior: 'smooth' }); history.replaceState(null, '', '#' + x.h.id);
+  if (e.target.closest('button')) for (const c of x.cells) await runCell(c);
+});
+
 $('#runall').onclick = async () => { for (const c of document.querySelectorAll('.cell')) await runCell(c); };
 
 const idx = await (await fetch('notebooks/index.json')).json();
@@ -237,7 +295,8 @@ async function load() {
   document.querySelectorAll('#list a').forEach(a => a.classList.toggle('on', a.dataset.nb === nb));
   const src = url || (nb && `notebooks/${nb}.md`); if (!src) return;
   const r = await fetch(src); if (!r.ok) { $('#nb').innerHTML = `<p class="err">Cannot load ${esc(src)}</p>`; return; }
-  mount(await r.text());
+  mount(await r.text()); buildToc();
+  if (/^#s\d+$/.test(location.hash)) document.querySelector(location.hash)?.scrollIntoView(); else scrollTo(0, 0);
   if (p.has('run')) $('#runall').click();
 }
 $('#list').innerHTML = idx.map(n => `<a href="?nb=${n.id}" data-nb="${n.id}" title="${esc(n.desc||'')}">${esc(n.title)}</a>`).join('');
