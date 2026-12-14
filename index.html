@@ -23,7 +23,12 @@ button{background:var(--card);color:var(--fg);border:1px solid var(--bd);border-
 select{background:var(--card);color:var(--fg);border:1px solid var(--bd);border-radius:5px;padding:3px}
 button:hover{border-color:var(--y)}button.run{background:var(--y);color:#000;border-color:var(--y);font-weight:600}
 .cell{border:1px solid var(--bd);border-radius:8px;background:var(--card);margin:16px 0;overflow:hidden}
-.cell textarea{width:100%;display:block;background:#111;color:var(--fg);border:0;padding:10px 12px;font:13px/1.5 ui-monospace,Menlo,monospace;resize:none;outline:none;tab-size:2;white-space:pre;overflow:hidden}
+.ed{display:grid;background:#111}
+.ed>*{grid-area:1/1;margin:0;padding:10px 12px;border:0;font:13px/1.5 ui-monospace,Menlo,monospace;white-space:pre-wrap;overflow-wrap:anywhere;tab-size:2;letter-spacing:0}
+.ed pre{pointer-events:none;color:var(--fg);min-width:0}
+.ed textarea{width:100%;height:100%;resize:none;outline:0;overflow:hidden;background:transparent;color:transparent;-webkit-text-fill-color:transparent;caret-color:#fff}
+.ed textarea::selection{background:#3a4a7a;-webkit-text-fill-color:transparent}
+.tk-k{color:#c792ea}.tk-f{color:#82aaff}.tk-s{color:#c3e88d}.tk-n{color:#f78c6c}.tk-c{color:#6b7f86;font-style:italic}.tk-t{color:#ffcb6b}.tk-i{color:#89ddff}
 .cbar{display:flex;gap:8px;align-items:center;padding:6px 10px;border-top:1px solid var(--bd);font-size:12px;color:var(--mut)}
 .out{max-height:420px;overflow:auto;border-top:1px solid var(--bd)}
 .out:empty{display:none}.out .msg{padding:8px 12px;font:13px ui-monospace,Menlo,monospace;white-space:pre-wrap}
@@ -149,6 +154,22 @@ async function runCell(cell) {
   out.innerHTML = html; info.textContent += ` · ${((performance.now() - t0)/1000).toFixed(2)}s`;
 }
 
+// ---------- syntax highlighting (overlay <pre> behind a transparent textarea) ----------
+const KW = new Set(`select from where group by order limit offset join left right inner outer full cross on using as and or not in is null like ilike between case when then else end distinct create table view materialized database drop alter add column insert into values update delete set engine partition primary key sample final with having union all except intersect desc asc describe explain show if exists temporary default ttl settings format interval array optimize truncate rename attach detach system use to prewhere global any asof window over rows unbounded preceding following current row true false index indexes comment replace remove modify clear delete after first nulls fill step by populate dictionary function lambda cluster on partition tuple limit with ties totals rollup cube`.split(/\s+/));
+const TYPE = /^(U?Int(8|16|32|64|128|256)|Float(32|64)|BFloat16|String|FixedString|Date(Time)?(64)?|Date32|Enum(8|16)?|LowCardinality|Nullable|Array|Map|Tuple|Nested|UUID|Decimal(32|64|128|256)?|Bool|JSON|Object|Variant|Dynamic|IPv[46]|AggregateFunction|SimpleAggregateFunction|\w+Tree|Memory|Log|TinyLog|Null|Distributed|Dictionary)$/;
+const TOK = /(--[^\n]*|\/\*[\s\S]*?(?:\*\/|$))|('(?:[^'\\]|\\[\s\S]|'')*'?)|(`[^`]*`?|"[^"]*"?)|(\b\d[\d_]*(?:\.\d+)?(?:[eE][+-]?\d+)?\b|\b0x[0-9a-fA-F]+\b)|([A-Za-z_]\w*)/g;
+function highlight(code) {
+  let out = '', last = 0, m;
+  const put = (c, t) => out += c ? `<span class="tk-${c}">${esc(t)}</span>` : esc(t);
+  TOK.lastIndex = 0;
+  while ((m = TOK.exec(code))) {
+    out += esc(code.slice(last, m.index)); last = TOK.lastIndex;
+    if (m[1] != null) put('c', m[0]); else if (m[2] != null) put('s', m[0]); else if (m[3] != null) put('i', m[0]); else if (m[4] != null) put('n', m[0]);
+    else { const w = m[5]; put(TYPE.test(w) ? 't' : KW.has(w.toLowerCase()) && !/^\s*\(/.test(code.slice(last)) ? 'k' : /^\s*\(/.test(code.slice(last)) ? 'f' : '', w); }
+  }
+  return out + esc(code.slice(last)) + '\n';
+}
+
 // ---------- tiny markdown renderer ----------
 const inline = s => esc(s).replace(/`([^`]+)`/g,'<code>$1</code>').replace(/\*\*([^*]+)\*\*/g,'<b>$1</b>')
   .replace(/\*([^*]+)\*/g,'<i>$1</i>').replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g,'<a href="$2" target="_blank" rel="noopener">$1</a>');
@@ -161,7 +182,7 @@ function render(md) {
     if (f) {
       flushP(); flushL(); const body = []; while (++i < lines.length && !lines[i].startsWith('```')) body.push(lines[i]);
       const code = body.join('\n');
-      h += f[1] === 'sql' ? `<div class="cell"><textarea spellcheck="false" rows="${body.length}">${esc(code)}</textarea>
+      h += f[1] === 'sql' ? `<div class="cell"><div class="ed"><pre class="hl" aria-hidden="true"></pre><textarea spellcheck="false" rows="${body.length}">${esc(code)}</textarea></div>
         <div class="cbar"><button class="run">▶ Run</button><button class="fmt" title="Format SQL (Alt+Shift+F)">⌗ Format</button><span class="info"></span><span style="flex:1"></span><span>Shift+Enter</span></div><div class="out"></div></div>`
         : `<pre class="static">${esc(code)}</pre>`; continue;
     }
@@ -192,8 +213,8 @@ document.addEventListener('click', e => { const a = e.target.closest('#nb a'); c
 function mount(md) {
   mountPlayer(md); $('#nb').innerHTML = render(md); $('#tb').hidden = false;
   document.querySelectorAll('.cell').forEach(c => {
-    const ta = c.querySelector('textarea'), fit = () => { ta.style.height = 'auto'; ta.style.height = ta.scrollHeight + 'px'; };
-    fit(); ta.addEventListener('input', fit);
+    const ta = c.querySelector('textarea'), hl = c.querySelector('.hl'), paint = () => hl.innerHTML = highlight(ta.value);
+    paint(); ta.addEventListener('input', paint);
     ta.addEventListener('keydown', e => { if (e.key === 'Enter' && (e.shiftKey || e.metaKey || e.ctrlKey)) { e.preventDefault(); runCell(c); }
       if (e.key === 'Tab') { e.preventDefault(); ta.setRangeText('  ', ta.selectionStart, ta.selectionEnd, 'end'); } });
     c.querySelector('button.run').onclick = () => runCell(c);
