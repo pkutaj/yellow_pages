@@ -1,0 +1,219 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Yellow Pages</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<script>
+// GitHub Pages can't send COOP/COEP; a service worker adds them (needed for the threaded engine + YouTube iframe).
+// Only Chrome/Firefox support COEP "credentialless"; elsewhere skip it and fall back to the single-threaded engine.
+window.coi = { shouldRegister: () => !!(window.chrome || window.netscape), coepCredentialless: () => true };
+</script>
+<script src="coi-serviceworker.js"></script>
+<style>
+:root{--bg:#161616;--fg:#e8e8e8;--mut:#8a8a8a;--card:#1f1f1f;--bd:#333;--y:#faff69;--err:#ff6b6b;--ok:#6bd68a}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.6 system-ui,sans-serif;display:flex;min-height:100vh}
+nav{width:250px;border-right:1px solid var(--bd);padding:16px;position:sticky;top:0;height:100vh;overflow:auto;flex:none}
+nav h1{font-size:16px;margin:0 0 12px;color:var(--y)}nav a{display:block;color:var(--fg);text-decoration:none;padding:4px 8px;border-radius:4px;font-size:14px}
+nav a:hover,nav a.on{background:var(--card)}nav a.on{color:var(--y)}
+#status{font-size:12px;color:var(--mut);margin-top:16px;word-break:break-word}
+main{flex:1;max-width:900px;padding:24px 32px 120px;min-width:0}
+h1,h2,h3{line-height:1.25}a{color:var(--y)}code{background:var(--card);padding:1px 5px;border-radius:3px;font-size:13px}
+pre.static{background:var(--card);padding:10px;border-radius:6px;overflow:auto}
+.toolbar{display:flex;gap:8px;margin-bottom:16px}
+button{background:var(--card);color:var(--fg);border:1px solid var(--bd);border-radius:5px;padding:4px 12px;cursor:pointer;font:inherit;font-size:13px}
+select{background:var(--card);color:var(--fg);border:1px solid var(--bd);border-radius:5px;padding:3px}
+button:hover{border-color:var(--y)}button.run{background:var(--y);color:#000;border-color:var(--y);font-weight:600}
+.cell{border:1px solid var(--bd);border-radius:8px;background:var(--card);margin:16px 0;overflow:hidden}
+.cell textarea{width:100%;display:block;background:#111;color:var(--fg);border:0;padding:10px 12px;font:13px/1.5 ui-monospace,Menlo,monospace;resize:none;outline:none;tab-size:2;white-space:pre;overflow:hidden}
+.cbar{display:flex;gap:8px;align-items:center;padding:6px 10px;border-top:1px solid var(--bd);font-size:12px;color:var(--mut)}
+.out{max-height:420px;overflow:auto;border-top:1px solid var(--bd)}
+.out:empty{display:none}.out .msg{padding:8px 12px;font:13px ui-monospace,Menlo,monospace;white-space:pre-wrap}
+.err{color:var(--err)}.ok{color:var(--ok)}
+table{border-collapse:collapse;font:12.5px ui-monospace,Menlo,monospace;width:100%}
+th,td{padding:4px 10px;border-bottom:1px solid var(--bd);text-align:left;white-space:pre;vertical-align:top}
+th{position:sticky;top:0;background:#262626}th small{color:var(--mut);font-weight:400;display:block}
+.hint{color:var(--mut);font-size:13px}
+#player{margin:0 auto 16px;text-align:center}
+#player iframe{display:block;width:100%;aspect-ratio:16/9;border:0;border-radius:8px;background:#000}
+#player.pin{position:sticky;top:0;z-index:5;background:var(--bg);padding:8px 0}
+#player.pin iframe{max-height:40vh;margin:0 auto;width:auto;height:40vh}
+#player.min iframe{display:none}#player button{font-size:12px;margin-bottom:4px}
+pre.fo{margin:0;padding:8px 12px;font:12.5px/1.4 ui-monospace,Menlo,monospace;overflow:auto;white-space:pre}
+@media(max-width:700px){body{display:block}nav{width:auto;height:auto;position:static}main{padding:16px}}
+</style></head><body>
+<nav><h1>Yellow Pages</h1><div id="list"></div><div id="status">engine: not loaded</div></nav>
+<main><div class="toolbar" id="tb" hidden>
+<label class="hint">engine <select id="ver"><option value="">wasm (in-browser, bundled)</option></select></label>
+<button class="run" id="runall">▶ Run all</button><button id="reset">↺ Reset engine state</button></div>
+<div id="player" hidden></div><div id="nb"><p class="hint">Pick a notebook.</p></div></main>
+<script type="module">
+import { AsyncChdb, selectBundle } from './dist/index.js';
+const $ = s => document.querySelector(s), esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const status = t => $('#status').textContent = t;
+
+// ---------- engine (lazy, one shared session so tables persist across cells) ----------
+let dbP = null;
+// wasm ships gzipped (GitHub's 100MB file limit): download, inflate, hand the worker a blob URL.
+async function inflateWasm(url) {
+  const r = await fetch(url + '.gz'); if (!r.ok) throw new Error('cannot fetch ' + url + '.gz (' + r.status + ')');
+  const total = +r.headers.get('content-length') || 0; let got = 0;
+  const prog = new TransformStream({ transform(c, ctl) { got += c.length; status(`engine: downloading ${(got/1e6).toFixed(0)}${total ? '/' + (total/1e6).toFixed(0) : ''} MB`); ctl.enqueue(c); } });
+  const raw = new Uint8Array(await new Response(r.body.pipeThrough(prog)).arrayBuffer());
+  const wasm = raw[0] === 0x1f && raw[1] === 0x8b ? await new Response(new Blob([raw]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer() : raw;
+  return URL.createObjectURL(new Blob([wasm], { type: 'application/wasm' }));
+}
+function engine() {
+  if (dbP) return dbP;
+  const b = selectBundle({ baseUrl: new URL('dist', location.href).href });
+  if (!b.supported) { dbP = Promise.reject(new Error(b.reasons.join('; '))); return dbP; }
+  status('engine: loading…');
+  dbP = inflateWasm(b.wasmUrl).then(wasmUrl => AsyncChdb.create({ moduleUrl: b.moduleUrl, wasmUrl }))
+    .then(async db => { status('engine: ready · ClickHouse ' + JSON.parse((await db.query('SELECT version()','JSONCompact')).text()).data[0][0] + (self.crossOriginIsolated ? ' · threaded' : ' · single-thread')); return db; });
+  dbP.catch(e => status('engine: failed — ' + e.message));
+  return dbP;
+}
+$('#reset').onclick = async () => {
+  if (dbP) { try { (await dbP).terminate(); } catch {} dbP = null; }
+  document.querySelectorAll('.out').forEach(o => o.innerHTML = ''); status('engine: reset (reloads on next run)');
+};
+
+// ---------- SQL statement splitter (respects quotes, comments) ----------
+function split(sql) {
+  const out = []; let cur = '', i = 0, q = null;
+  while (i < sql.length) {
+    const c = sql[i], n = sql[i+1];
+    if (q) { cur += c; if (c === '\\') cur += sql[++i] ?? ''; else if (c === q) q = null; }
+    else if (c === "'" || c === '"' || c === '`') { q = c; cur += c; }
+    else if (c === '-' && n === '-') { while (i < sql.length && sql[i] !== '\n') cur += sql[i++]; continue; }
+    else if (c === '/' && n === '*') { const e = sql.indexOf('*/', i+2); const j = e < 0 ? sql.length : e+2; cur += sql.slice(i, j); i = j; continue; }
+    else if (c === ';') { out.push(cur); cur = ''; }
+    else cur += c;
+    i++;
+  }
+  out.push(cur);
+  return out.map(s => s.trim()).filter(s => s.replace(/--.*$/gm,'').trim());
+}
+
+// ---------- SQL formatter (ClickHouse's own formatQuery(), run in wasm) ----------
+const lit = q => "'" + q.replace(/\\/g, '\\\\').replace(/'/g, "\\'") + "'";
+async function formatCell(cell) {
+  const ta = cell.querySelector('textarea'), out = cell.querySelector('.out');
+  let db; try { db = await engine(); } catch (e) { out.innerHTML = `<div class="msg err">${esc(e.message)}</div>`; return; }
+  const res = [];
+  for (const st of split(ta.value)) {
+    const m = st.match(/^((?:\s*--[^\n]*\n)*)([\s\S]*)$/), head = m[1].trim(), body = m[2];
+    if (/--|\/\*/.test(body.replace(/'(?:[^'\\]|\\.)*'/g, ''))) { res.push(st + ';'); continue; }   // formatQuery drops inline comments: leave as-is
+    try { const r = await db.query(`SELECT formatQuery(${lit(body)}) FORMAT TSVRaw`); res.push((head ? head + '\n' : '') + r.text().trim() + ';'); }
+    catch (e) { out.innerHTML = `<div class="msg err">format: ${esc((e.message || e).toString().split('\n')[0])}</div>`; return; }
+  }
+  ta.value = res.join('\n\n'); ta.dispatchEvent(new Event('input')); out.innerHTML = '';
+}
+const SELECTISH = /^\s*(--[^\n]*\n\s*)*(select|with|show|describe|desc|explain|exists)\b/i, HAS_FMT = /\bformat\s+\w+\s*$/i;
+const pretty = st => SELECTISH.test(st) && !HAS_FMT.test(st) ? st + '\nFORMAT PrettyCompact' : st;
+
+// ---------- Fiddle backend: any ClickHouse version, stateless -> replay setup cells ----------
+const SETUP = /^\s*(--[^\n]*\n\s*)*(create|insert|alter|drop|set|optimize|truncate|use|rename|system|delete|update|exchange|attach|detach)\b/i;
+async function runFiddle(cell, ver, out, info) {
+  const cells = [...document.querySelectorAll('.cell')], idx = cells.indexOf(cell);
+  const pre = cells.slice(0, idx).flatMap(c => split(c.querySelector('textarea').value)).filter(s => SETUP.test(s));
+  const query = [...pre, ...split(cell.querySelector('textarea').value).map(pretty)].map(s => s + ';').join('\n');
+  try {
+    const r = await (await fetch('https://fiddle.clickhouse.com/api/runs', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ query, version: ver }) })).json();
+    if (r.result) { out.innerHTML = `<pre class="fo">${esc(r.result.output || 'OK')}</pre><div class="msg hint"><a href="https://fiddle.clickhouse.com/${r.result.query_run_id}" target="_blank">fiddle ${esc(ver)} · ${r.result.query_run_id}</a> (replayed ${pre.length} setup stmts)</div>`; info.textContent = r.result.time_elapsed; }
+    else out.innerHTML = `<div class="msg err">${esc(JSON.stringify(r))}</div>`;
+  } catch (e) { out.innerHTML = `<div class="msg err">${esc(e.message)}</div>`; }
+}
+fetch('https://fiddle.clickhouse.com/api/tags').then(r => r.json()).then(j => {
+  const all = j.result.tags.filter(t => !t.endsWith('-alpine')), mm = [...new Set(all.map(t => (t.match(/^\d+\.\d+/) || [])[0]).filter(Boolean))];
+  for (const t of [...all.filter(t => /^[a-z]/.test(t)), ...mm]) $('#ver').add(new Option('fiddle: ' + t, t));
+}).catch(() => {});
+
+// ---------- run a cell ----------
+const MAXROWS = 1000;
+async function runCell(cell) {
+  const ta = cell.querySelector('textarea'), out = cell.querySelector('.out'), info = cell.querySelector('.info');
+  out.innerHTML = '<div class="msg hint">running…</div>'; info.textContent = '';
+  if ($('#ver').value) return runFiddle(cell, $('#ver').value, out, info);
+  let db; try { db = await engine(); } catch (e) { out.innerHTML = `<div class="msg err">${esc(e.message)}</div>`; return; }
+  const t0 = performance.now(); let html = '';
+  for (const st of split(ta.value)) {
+    try {
+      const r = await db.query(st, 'JSONCompact'), txt = r.text().trim();
+      if (!txt) { html += `<div class="msg ok">OK</div>`; continue; }
+      const j = JSON.parse(txt);
+      html += `<table><thead><tr>${j.meta.map(m => `<th>${esc(m.name)}<small>${esc(m.type)}</small></th>`).join('')}</tr></thead><tbody>` +
+        j.data.slice(0, MAXROWS).map(row => `<tr>${row.map(v => `<td>${esc(v !== null && typeof v === 'object' ? JSON.stringify(v) : v)}</td>`).join('')}</tr>`).join('') +
+        `</tbody></table>` + (j.data.length > MAXROWS ? `<div class="msg hint">showing ${MAXROWS} of ${j.data.length} rows</div>` : '');
+      info.textContent = `${j.rows} rows · read ${j.statistics?.rows_read ?? '?'} rows`;
+    } catch (e) { html += `<div class="msg err">${esc(e.message || e)}</div>`; break; }
+  }
+  out.innerHTML = html; info.textContent += ` · ${((performance.now() - t0)/1000).toFixed(2)}s`;
+}
+
+// ---------- tiny markdown renderer ----------
+const inline = s => esc(s).replace(/`([^`]+)`/g,'<code>$1</code>').replace(/\*\*([^*]+)\*\*/g,'<b>$1</b>')
+  .replace(/\*([^*]+)\*/g,'<i>$1</i>').replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g,'<a href="$2" target="_blank" rel="noopener">$1</a>');
+function render(md) {
+  const lines = md.replace(/^---\n[\s\S]*?\n---\n/, '').split('\n'); let h = '', list = null, para = [];
+  const flushP = () => { if (para.length) h += `<p>${inline(para.join(' '))}</p>`; para = []; };
+  const flushL = () => { if (list) h += `</${list}>`; list = null; };
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i], f = l.match(/^```(\w*)/);
+    if (f) {
+      flushP(); flushL(); const body = []; while (++i < lines.length && !lines[i].startsWith('```')) body.push(lines[i]);
+      const code = body.join('\n');
+      h += f[1] === 'sql' ? `<div class="cell"><textarea spellcheck="false" rows="${body.length}">${esc(code)}</textarea>
+        <div class="cbar"><button class="run">▶ Run</button><button class="fmt" title="Format SQL (Alt+Shift+F)">⌗ Format</button><span class="info"></span><span style="flex:1"></span><span>Shift+Enter</span></div><div class="out"></div></div>`
+        : `<pre class="static">${esc(code)}</pre>`; continue;
+    }
+    let m;
+    if ((m = l.match(/^(#{1,4})\s+(.*)/))) { flushP(); flushL(); h += `<h${m[1].length}>${inline(m[2])}</h${m[1].length}>`; }
+    else if ((m = l.match(/^\s*([-*]|\d+\.)\s+(.*)/))) { flushP(); const t = /\d/.test(m[1]) ? 'ol' : 'ul'; if (list !== t) { flushL(); h += `<${t}>`; list = t; } h += `<li>${inline(m[2])}</li>`; }
+    else if (!l.trim()) { flushP(); flushL(); }
+    else if (l.startsWith('>')) { flushP(); h += `<blockquote>${inline(l.slice(1))}</blockquote>`; }
+    else para.push(l.trim());
+  }
+  flushP(); flushL(); return h;
+}
+
+// ---------- notebook loading ----------
+const YT = /youtu(?:\.be\/|be\.com\/watch\?v=)([\w-]{11})/;
+let ytId = null;
+function seek(sec) { $('#player iframe')?.contentWindow.postMessage(JSON.stringify({ event: 'command', func: 'seekTo', args: [sec, true] }), '*');
+  $('#player iframe')?.contentWindow.postMessage(JSON.stringify({ event: 'command', func: 'playVideo', args: [] }), '*'); }
+function mountPlayer(md) {
+  const m = md.match(YT), pl = $('#player'); ytId = m && m[1]; pl.hidden = !ytId; pl.innerHTML = ''; pl.classList.remove('min');
+  if (!ytId) return;
+  pl.innerHTML = `<button id="pmin">▾ hide</button> <button id="ppin">📌 pin while scrolling</button><iframe src="https://www.youtube-nocookie.com/embed/${ytId}?enablejsapi=1&rel=0&origin=${encodeURIComponent(location.origin)}" allow="accelerometer; autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen credentialless></iframe>`;
+  $('#pmin').onclick = () => pl.classList.toggle('min');
+  $('#ppin').onclick = () => pl.classList.toggle('pin');
+}
+document.addEventListener('click', e => { const a = e.target.closest('#nb a'); const m = a && ytId && a.href.match(/youtu\.be\/([\w-]{11})\?t=(\d+)/);
+  if (m && m[1] === ytId) { e.preventDefault(); seek(+m[2]); $('#player').scrollIntoView({ block: 'nearest' }); } });
+function mount(md) {
+  mountPlayer(md); $('#nb').innerHTML = render(md); $('#tb').hidden = false;
+  document.querySelectorAll('.cell').forEach(c => {
+    const ta = c.querySelector('textarea'), fit = () => { ta.style.height = 'auto'; ta.style.height = ta.scrollHeight + 'px'; };
+    fit(); ta.addEventListener('input', fit);
+    ta.addEventListener('keydown', e => { if (e.key === 'Enter' && (e.shiftKey || e.metaKey || e.ctrlKey)) { e.preventDefault(); runCell(c); }
+      if (e.key === 'Tab') { e.preventDefault(); ta.setRangeText('  ', ta.selectionStart, ta.selectionEnd, 'end'); } });
+    c.querySelector('button.run').onclick = () => runCell(c);
+    c.querySelector('button.fmt').onclick = () => formatCell(c);
+    ta.addEventListener('keydown', e => { if (e.altKey && e.shiftKey && e.code === 'KeyF') { e.preventDefault(); formatCell(c); } });
+  });
+}
+$('#runall').onclick = async () => { for (const c of document.querySelectorAll('.cell')) await runCell(c); };
+
+const idx = await (await fetch('notebooks/index.json')).json();
+async function load() {
+  const p = new URLSearchParams(location.search), nb = p.get('nb') || (p.get('url') ? null : idx[0]?.id), url = p.get('url');
+  document.querySelectorAll('#list a').forEach(a => a.classList.toggle('on', a.dataset.nb === nb));
+  const src = url || (nb && `notebooks/${nb}.md`); if (!src) return;
+  const r = await fetch(src); if (!r.ok) { $('#nb').innerHTML = `<p class="err">Cannot load ${esc(src)}</p>`; return; }
+  mount(await r.text());
+  if (p.has('run')) $('#runall').click();
+}
+$('#list').innerHTML = idx.map(n => `<a href="?nb=${n.id}" data-nb="${n.id}" title="${esc(n.desc||'')}">${esc(n.title)}</a>`).join('');
+document.addEventListener('click', e => { const a = e.target.closest('#list a'); if (a) { e.preventDefault(); history.pushState({}, '', a.getAttribute('href')); load(); } });
+addEventListener('popstate', load);
+load();
+</script></body></html>
